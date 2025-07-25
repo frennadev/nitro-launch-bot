@@ -1,7 +1,7 @@
 import { bot } from ".";
 import { CallBackQueries } from "./types";
 import { escape } from "./utils";
-import { getTokenInfo, calculateTokenHoldingsWorth } from "../backend/utils";
+import { calculateTokenHoldingsWorth } from "../backend/utils";
 import { getAccurateSpendingStats } from "../backend/functions-main";
 
 // Add a new callback for refresh functionality
@@ -16,8 +16,12 @@ export const sendLaunchSuccessNotification = async (
   tokenName: string,
   symbol: string
 ) => {
-  const messageData = await buildLaunchSuccessMessage(tokenAddress, tokenName, symbol);
-  
+  const messageData = await buildLaunchSuccessMessage(
+    tokenAddress,
+    tokenName,
+    symbol
+  );
+
   const message = await bot.api.sendMessage(chatId, messageData.text, {
     parse_mode: "MarkdownV2",
     reply_markup: messageData.keyboard,
@@ -29,7 +33,10 @@ export const sendLaunchSuccessNotification = async (
       disable_notification: true, // Don't notify users about the pin
     });
   } catch (error) {
-    console.warn(`[sendLaunchSuccessNotification] Could not pin message:`, error);
+    console.warn(
+      `[sendLaunchSuccessNotification] Could not pin message:`,
+      error
+    );
   }
 };
 
@@ -40,8 +47,12 @@ export const sendBonkLaunchSuccessNotification = async (
   tokenName: string,
   symbol: string
 ) => {
-  const messageData = await buildBonkLaunchSuccessMessage(tokenAddress, tokenName, symbol);
-  
+  const messageData = await buildBonkLaunchSuccessMessage(
+    tokenAddress,
+    tokenName,
+    symbol
+  );
+
   const message = await bot.api.sendMessage(chatId, messageData.text, {
     parse_mode: "MarkdownV2",
     reply_markup: messageData.keyboard,
@@ -53,22 +64,33 @@ export const sendBonkLaunchSuccessNotification = async (
       disable_notification: true, // Don't notify users about the pin
     });
   } catch (error) {
-    console.warn(`[sendBonkLaunchSuccessNotification] Could not pin message:`, error);
+    console.warn(
+      `[sendBonkLaunchSuccessNotification] Could not pin message:`,
+      error
+    );
   }
 };
 
-const buildLaunchSuccessMessage = async (tokenAddress: string, tokenName: string, symbol: string) => {
+const buildLaunchSuccessMessage = async (
+  tokenAddress: string,
+  tokenName: string,
+  symbol: string
+) => {
   // Get accurate financial statistics
   const financialStats = await getAccurateSpendingStats(tokenAddress);
 
   // Get enhanced token worth calculation from bonding curve
-  const tokenWorth = await calculateTokenHoldingsWorth(tokenAddress, financialStats.totalTokens);
+  const tokenWorth = await calculateTokenHoldingsWorth(
+    tokenAddress,
+    financialStats.totalTokens
+  );
 
   // Fix market cap calculation - PumpFun minimum is ~$4000
   const correctedMarketCap = Math.max(tokenWorth.marketCap, 4000);
 
   // Format numbers for display
-  const formatUSD = (amount: number) => `$${amount.toLocaleString(undefined, { maximumFractionDigits: 2 })}`;
+  const formatUSD = (amount: number) =>
+    `$${amount.toLocaleString(undefined, { maximumFractionDigits: 2 })}`;
   const formatSOL = (amount: number) => `${amount.toFixed(6)} SOL`;
   const formatPercentage = (percentage: number) => `${percentage.toFixed(1)}%`;
 
@@ -86,11 +108,17 @@ const buildLaunchSuccessMessage = async (tokenAddress: string, tokenName: string
     ``,
     `📊 *Current Market Data:*`,
     `➡️ Market Cap: ${escape(formatUSD(correctedMarketCap))}`,
-    tokenWorth.bondingCurveProgress > 0 ? `➡️ Bonding Curve: ${escape(formatPercentage(tokenWorth.bondingCurveProgress))}` : "",
+    tokenWorth.bondingCurveProgress > 0
+      ? `➡️ Bonding Curve: ${escape(formatPercentage(tokenWorth.bondingCurveProgress))}`
+      : "",
     ``,
     `💎 *Your Holdings:*`,
-    tokenWorth.worthInUsd > 0 ? `➡️ Current Value: ${escape(formatUSD(tokenWorth.worthInUsd))}` : "",
-    tokenWorth.worthInSol > 0 ? `➡️ Worth in SOL: ${escape(formatSOL(tokenWorth.worthInSol))}` : "",
+    tokenWorth.worthInUsd > 0
+      ? `➡️ Current Value: ${escape(formatUSD(tokenWorth.worthInUsd))}`
+      : "",
+    tokenWorth.worthInSol > 0
+      ? `➡️ Worth in SOL: ${escape(formatSOL(tokenWorth.worthInSol))}`
+      : "",
     ``,
     `Use the buttons below for next steps ⬇️`,
   ]
@@ -144,14 +172,19 @@ const buildLaunchSuccessMessage = async (tokenAddress: string, tokenName: string
 };
 
 // Bonk-specific success message builder
-const buildBonkLaunchSuccessMessage = async (tokenAddress: string, tokenName: string, symbol: string) => {
+const buildBonkLaunchSuccessMessage = async (
+  tokenAddress: string,
+  tokenName: string,
+  symbol: string
+) => {
   // Get accurate financial statistics for Bonk tokens
   const financialStats = await getAccurateSpendingStats(tokenAddress);
 
   // Format numbers for display
-  const formatUSD = (amount: number) => `$${amount.toLocaleString(undefined, { maximumFractionDigits: 2 })}`;
+  const formatUSD = (amount: number) =>
+    `$${amount.toLocaleString(undefined, { maximumFractionDigits: 2 })}`;
   const formatSOL = (amount: number) => `${amount.toFixed(6)} SOL`;
-  const formatPercentage = (percentage: number) => `${percentage.toFixed(1)}%`;
+  // const formatPercentage = (percentage: number) => `${percentage.toFixed(1)}%`;
 
   // Calculate estimated market cap for Bonk tokens (similar to PumpFun but adapted)
   const estimatedMarketCap = Math.max(4000, financialStats.totalSpent * 2500); // Rough estimate
@@ -239,21 +272,31 @@ export const handleLaunchDataRefresh = async (
   symbol: string
 ) => {
   try {
-    const messageData = await buildLaunchSuccessMessage(tokenAddress, tokenName, symbol);
-    
+    const messageData = await buildLaunchSuccessMessage(
+      tokenAddress,
+      tokenName,
+      symbol
+    );
+
     await bot.api.editMessageText(chatId, messageId, messageData.text, {
       parse_mode: "MarkdownV2",
       reply_markup: messageData.keyboard,
     });
   } catch (error) {
-    console.error(`[handleLaunchDataRefresh] Error refreshing launch data:`, error);
+    console.error(
+      `[handleLaunchDataRefresh] Error refreshing launch data:`,
+      error
+    );
     // If edit fails, try to send a new message
     try {
       await bot.api.sendMessage(chatId, "🔄 *Refreshing data\\.\\.\\.*", {
         parse_mode: "MarkdownV2",
       });
     } catch (fallbackError) {
-      console.error(`[handleLaunchDataRefresh] Fallback message also failed:`, fallbackError);
+      console.error(
+        `[handleLaunchDataRefresh] Fallback message also failed:`,
+        fallbackError
+      );
     }
   }
 };
@@ -267,21 +310,31 @@ export const handleBonkLaunchDataRefresh = async (
   symbol: string
 ) => {
   try {
-    const messageData = await buildBonkLaunchSuccessMessage(tokenAddress, tokenName, symbol);
-    
+    const messageData = await buildBonkLaunchSuccessMessage(
+      tokenAddress,
+      tokenName,
+      symbol
+    );
+
     await bot.api.editMessageText(chatId, messageId, messageData.text, {
       parse_mode: "MarkdownV2",
       reply_markup: messageData.keyboard,
     });
   } catch (error) {
-    console.error(`[handleBonkLaunchDataRefresh] Error refreshing launch data:`, error);
+    console.error(
+      `[handleBonkLaunchDataRefresh] Error refreshing launch data:`,
+      error
+    );
     // If edit fails, try to send a new message
     try {
       await bot.api.sendMessage(chatId, "🔄 *Refreshing data\\.\\.\\.*", {
         parse_mode: "MarkdownV2",
       });
     } catch (fallbackError) {
-      console.error(`[handleBonkLaunchDataRefresh] Fallback message also failed:`, fallbackError);
+      console.error(
+        `[handleBonkLaunchDataRefresh] Fallback message also failed:`,
+        fallbackError
+      );
     }
   }
 };
