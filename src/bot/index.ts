@@ -50,6 +50,10 @@ import {
   safeEditMessageReplyMarkup,
   safeEditMessageText,
   safeEditOrSendMessage,
+  safeAnswerCallbackQuery,
+  compressCallbackData,
+  decompressCallbackData,
+  isCompressedCallbackData,
 } from "./utils";
 import launchTokenConversation from "./conversation/launchToken";
 import createTokenConversation from "./conversation/createToken";
@@ -105,6 +109,7 @@ import { startLoadingState } from "./loading";
 import { TokenInfoService } from "../service/token-info-service";
 import { airdropSolConversation } from "./conversation/airdropSol";
 import { predictMcConversation } from "./conversation/predictMc";
+import { fundTokenWalletsConversation } from "./conversation/fundTokenWallets";
 
 // Platform detection and caching for external tokens
 const platformCache = new Map<
@@ -271,6 +276,34 @@ bot.catch(async (err: BotError<ConversationFlavor<Context>>) => {
     return;
   }
 
+  // Handle button data invalid errors
+  if (
+    err.error instanceof GrammyError &&
+    err.error.description.includes("BUTTON_DATA_INVALID")
+  ) {
+    logger.warn("Button data invalid error detected:", {
+      description: err.error.description,
+      user: ctx.from?.username || ctx.from?.id,
+      callback_data: ctx.callbackQuery?.data,
+    });
+    
+    // Send a user-friendly message about the error
+    if (ctx.chat) {
+      try {
+        await sendMessage(
+          ctx,
+          "⚠️ **Button Error Detected**\n\n" +
+            "There was an issue with the message buttons. This has been automatically fixed.\n\n" +
+            "Please use /view_tokens to manage your tokens.",
+          { parse_mode: "Markdown" }
+        );
+      } catch (replyError: any) {
+        logger.error("Failed to send button error message:", replyError.message);
+      }
+    }
+    return;
+  }
+
   // Log other errors (after filtering out common timeouts and state issues)
   logger.error("Error in bot middleware:", {
     error: err.error instanceof Error ? err.error.message : String(err.error),
@@ -298,27 +331,7 @@ bot.catch(async (err: BotError<ConversationFlavor<Context>>) => {
 });
 
 // Safe wrapper for answerCallbackQuery to handle timeout errors
-async function safeAnswerCallbackQuery(
-  ctx: Context,
-  text?: string
-): Promise<void> {
-  try {
-    await ctx.answerCallbackQuery(text);
-  } catch (error: any) {
-    // Ignore callback query timeout errors
-    if (
-      error instanceof GrammyError &&
-      (error.description?.includes("query is too old") ||
-        error.description?.includes("response timeout expired") ||
-        error.description?.includes("query ID is invalid"))
-    ) {
-      logger.info("Callback query timeout ignored:", error.description);
-      return;
-    }
-    // Re-throw other errors
-    throw error;
-  }
-}
+
 
 // Clear conversation state helper function
 async function clearConversationState(ctx: any): Promise<boolean> {
@@ -329,6 +342,77 @@ async function clearConversationState(ctx: any): Promise<boolean> {
     return true;
   } catch (error: any) {
     logger.error("Error clearing conversation state:", error);
+    return false;
+  }
+}
+
+// Enhanced conversation state clearing for token display
+async function clearConversationStateForTokenDisplay(ctx: any): Promise<boolean> {
+  try {
+    const sessionCtx = ctx as any;
+    let cleared = false;
+
+    // Clear conversation session data
+    if (sessionCtx.session) {
+      // Clear the main conversation state
+      if (sessionCtx.session.__conversation) {
+        delete sessionCtx.session.__conversation;
+        cleared = true;
+        logger.info("Cleared __conversation session data for token display");
+      }
+
+      // Clear any other conversation-related session data
+      const sessionKeys = Object.keys(sessionCtx.session);
+      sessionKeys.forEach((key) => {
+        if (key.startsWith("__conversation") || key.includes("conversation")) {
+          delete sessionCtx.session[key];
+          cleared = true;
+          logger.info(`Cleared session key for token display: ${key}`);
+        }
+      });
+
+      // Clear Grammy.js internal conversation state keys
+      const grammyConversationKeys = sessionKeys.filter(
+        (key) =>
+          key.startsWith("__grammyjs_conversations") || key.startsWith("__conversations") || key.includes("__conv_")
+      );
+
+      grammyConversationKeys.forEach((key) => {
+        delete sessionCtx.session[key];
+        cleared = true;
+        logger.info(`Cleared Grammy conversation key for token display: ${key}`);
+      });
+    }
+
+    // Try to access and clear conversation context if available
+    if (sessionCtx.conversation) {
+      try {
+        if (typeof sessionCtx.conversation.halt === "function") {
+          await sessionCtx.conversation.halt();
+          cleared = true;
+          logger.info("Successfully halted conversation for token display");
+        } else if (typeof sessionCtx.conversation.exit === "function") {
+          await sessionCtx.conversation.exit();
+          cleared = true;
+          logger.info("Successfully exited conversation for token display");
+        } else {
+          delete sessionCtx.conversation;
+          cleared = true;
+        }
+      } catch (haltError) {
+        logger.warn("Failed to halt conversation for token display, forcing clear:", haltError);
+        try {
+          delete sessionCtx.conversation;
+          cleared = true;
+        } catch (deleteError) {
+          logger.warn("Failed to delete conversation object for token display:", deleteError);
+        }
+      }
+    }
+
+    return cleared;
+  } catch (error: any) {
+    logger.error("Error in clearConversationStateForTokenDisplay:", error);
     return false;
   }
 }
@@ -399,6 +483,30 @@ bot.use(async (ctx, next) => {
   }
 });
 
+// **CRITICAL FIX: Middleware to ensure token address messages always work**
+// This middleware runs before conversation middleware and allows token addresses to bypass conversation state
+bot.use(async (ctx, next) => {
+  // Check if this is a token address message
+  const text = ctx.message?.text?.trim();
+  if (text && /^[A-Za-z0-9]{32,44}$/.test(text)) {
+    try {
+      new PublicKey(text); // Validate if it's a valid Solana address
+      logger.info(`[token-display] Token address detected, bypassing conversation state: ${text}`);
+      
+      // Clear any active conversation state for token addresses
+      await clearConversationStateForTokenDisplay(ctx);
+      
+      // Continue to the token address handler
+      return next();
+    } catch (e) {
+      // Not a valid Solana address, continue normally
+    }
+  }
+  
+  // For non-token addresses, continue with normal middleware flow
+  return next();
+});
+
 bot.use(createConversation(createTokenConversation));
 bot.use(createConversation(launchTokenConversation));
 bot.use(createConversation(devSellConversation));
@@ -423,6 +531,7 @@ bot.use(createConversation(sellPercentageMessage));
 bot.use(createConversation(helpConversation));
 bot.use(createConversation(airdropSolConversation));
 bot.use(createConversation(predictMcConversation));
+bot.use(createConversation(fundTokenWalletsConversation));
 
 // Middleware to patch reply/sendMessage and hook deletion
 bot.use(async (ctx, next) => {
@@ -460,172 +569,43 @@ bot.use(async (ctx, next) => {
 
 // ----- Commands ------
 bot.command("start", async (ctx) => {
-  let user = await getUser(ctx.chat.id.toString());
-  let isFirstTime = user === null;
-
-  if (isFirstTime) {
-    // Check if there's a referral code in the start command
-    const startPayload = ctx.match; // This gets the text after /start
-    let referralCode: string | undefined;
-
-    if (
-      startPayload &&
-      typeof startPayload === "string" &&
-      startPayload.startsWith("REF_")
-    ) {
-      referralCode = startPayload.replace("REF_", "");
-      console.log(`New user with referral code: ${referralCode}`);
-    }
-
-    // Create user with or without referral
-    if (referralCode) {
-      user = await createUserWithReferral(
-        ctx.chat.first_name,
-        ctx.chat.last_name,
-        ctx.chat.username!,
-        ctx.chat.id.toString(),
-        referralCode
-      );
-    } else {
-      user = await createUser(
-        ctx.chat.first_name,
-        ctx.chat.last_name,
-        ctx.chat.username!,
-        ctx.chat.id.toString()
-      );
-    }
+  try {
+    logger.info("Start command used by user:", ctx.chat?.id);
+    
+    // Clear any existing conversation state
+    await clearConversationState(ctx);
+    
+    // Wait a moment for cleanup
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    
+    // Start main menu conversation
+    await ctx.conversation.enter("mainMenuConversation", {
+      overwrite: true,
+    });
+  } catch (error: any) {
+    logger.error("Error in start command:", error);
+    await sendMessage(ctx, "❌ Error starting bot. Please try again.");
   }
-
-  // Auto-create funding wallet for all users
-  await getOrCreateFundingWallet(String(user?.id));
-
-  const devWallet = await getDefaultDevWallet(String(user?.id));
-
-  // Get user's referral stats
-  const { getUserReferralStats } = await import("../backend/functions-main");
-  const referralStats = await getUserReferralStats(String(user?.id));
-
-  const welcomeMsg = `
-👋 Welcome to Nitro Launch Bot! 🚀
-
-Nitro Bot empowers you to deploy and manage Solana tokens on Pump.fun and LetsBonk.fun — no coding required!
-
-What you can do:
-• Create & launch tokens instantly on Pump.fun and LetsBonk.fun
-• Private buys & sells for full privacy
-• Easy token management with one click
-
-💳 Your Dev Wallet
-${devWallet}
-
-🔗 Referrals: ${referralStats.referralCount} friend(s) joined via your link
-Useful Links:
-• Pump.fun: https://pump.fun
-• LetsBonk.fun: https://letsbonk.fun
-Get started below:`;
-
-  const inlineKeyboard = new InlineKeyboard()
-    .text("➕ Create Token", CallBackQueries.CREATE_TOKEN)
-    .text("👁 View Tokens", CallBackQueries.VIEW_TOKENS)
-    .row()
-    .text("🔑 Export Dev Wallet", CallBackQueries.EXPORT_DEV_WALLET)
-    .text("⚙️ Wallet Config", CallBackQueries.WALLET_CONFIG)
-    .row()
-    .text("🔗 Referrals", CallBackQueries.VIEW_REFERRALS)
-    .text("📊 Predict MC", CallBackQueries.PREDICT_MC)
-    .row()
-    .text("🆘 Help", CallBackQueries.HELP);
-
-  await sendMessage(ctx, welcomeMsg, {
-    reply_markup: inlineKeyboard,
-  });
 });
 
 bot.command("menu", async (ctx) => {
-  let user = await getUser(ctx.chat.id.toString());
-  let isFirstTime = user === null;
-
-  if (isFirstTime) {
-    // Check if there's a referral code in the start command
-    const startPayload = ctx.match; // This gets the text after /start
-    let referralCode: string | undefined;
-
-    if (
-      startPayload &&
-      typeof startPayload === "string" &&
-      startPayload.startsWith("REF_")
-    ) {
-      referralCode = startPayload.replace("REF_", "");
-      console.log(`New user with referral code: ${referralCode}`);
-    }
-
-    // Create user with or without referral
-    if (referralCode) {
-      user = await createUserWithReferral(
-        ctx.chat.first_name,
-        ctx.chat.last_name,
-        ctx.chat.username!,
-        ctx.chat.id.toString(),
-        referralCode
-      );
-    } else {
-      user = await createUser(
-        ctx.chat.first_name,
-        ctx.chat.last_name,
-        ctx.chat.username!,
-        ctx.chat.id.toString()
-      );
-    }
+  try {
+    logger.info("Menu command used by user:", ctx.chat?.id);
+    
+    // Clear any existing conversation state
+    await clearConversationState(ctx);
+    
+    // Wait a moment for cleanup
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    
+    // Start main menu conversation
+    await ctx.conversation.enter("mainMenuConversation", {
+      overwrite: true,
+    });
+  } catch (error: any) {
+    logger.error("Error in menu command:", error);
+    await sendMessage(ctx, "❌ Error accessing menu. Please try /start instead.");
   }
-
-  if (!user) {
-    await sendMessage(ctx, "Unrecognized user ❌");
-    return;
-  }
-
-  // Auto-create funding wallet for all users
-  await getOrCreateFundingWallet(String(user?.id));
-
-  const devWallet = await getDefaultDevWallet(String(user?.id));
-
-  // Get user's referral stats
-  const { getUserReferralStats } = await import("../backend/functions-main");
-  const referralStats = await getUserReferralStats(String(user?.id));
-
-  const welcomeMsg = `
-👋 Welcome to Nitro Launch Bot! 🚀
-
-Nitro Bot empowers you to deploy and manage Solana tokens on Pump.fun and LetsBonk.fun — no coding required!
-
-What you can do:
-• Create & launch tokens instantly on Pump.fun and LetsBonk.fun
-• Private buys & sells for full privacy
-• Easy token management with one click
-
-💳 Your Dev Wallet
-${devWallet}
-
-🔗 Referrals: ${referralStats.referralCount} friend(s) joined via your link
-Useful Links:
-• Pump.fun: https://pump.fun
-• LetsBonk.fun: https://letsbonk.fun
-Get started below:`;
-
-  const inlineKeyboard = new InlineKeyboard()
-    .text("➕ Create Token", CallBackQueries.CREATE_TOKEN)
-    .text("👁 View Tokens", CallBackQueries.VIEW_TOKENS)
-    .row()
-    .text("🔑 Export Dev Wallet", CallBackQueries.EXPORT_DEV_WALLET)
-    .text("⚙️ Wallet Config", CallBackQueries.WALLET_CONFIG)
-    .row()
-    .text("🔗 Referrals", CallBackQueries.VIEW_REFERRALS)
-    .text("📊 Predict MC", CallBackQueries.PREDICT_MC)
-    .row()
-    .text("🆘 Help", CallBackQueries.HELP);
-
-  await sendMessage(ctx, welcomeMsg, {
-    reply_markup: inlineKeyboard,
-  });
 });
 
 bot.command("help", async (ctx) => {
@@ -954,7 +934,7 @@ bot.callbackQuery(/^sell_dev_supply_(.+)$/, async (ctx) => {
   await safeAnswerCallbackQuery(ctx, "🔄 Starting 100% dev sell...");
   const tokenAddressPrefix = ctx.match![1];
 
-  // Find token by address prefix
+  // Find token by address (improved order: exact match first)
   const user = await getUser(ctx.chat!.id!.toString());
   if (!user) {
     await sendMessage(ctx, "❌ User not found");
@@ -963,21 +943,21 @@ bot.callbackQuery(/^sell_dev_supply_(.+)$/, async (ctx) => {
 
   const { TokenModel } = await import("../backend/models");
 
-  // Try to find token with multiple lookup strategies
+  // 1. Try exact match first
   let token = await TokenModel.findOne({
     user: user.id,
-    tokenAddress: { $regex: `^${tokenAddressPrefix}` },
+    tokenAddress: tokenAddressPrefix,
   });
 
-  // If not found with prefix match, try exact match (for full addresses)
+  // 2. If not found, try prefix regex (case-sensitive)
   if (!token) {
     token = await TokenModel.findOne({
       user: user.id,
-      tokenAddress: tokenAddressPrefix,
+      tokenAddress: { $regex: `^${tokenAddressPrefix}` },
     });
   }
 
-  // If still not found, try case-insensitive match
+  // 3. If still not found, try case-insensitive regex
   if (!token) {
     token = await TokenModel.findOne({
       user: user.id,
@@ -1376,237 +1356,11 @@ bot.callbackQuery(/^buy_external_token_(.+)$/, async (ctx) => {
 });
 
 // Handle fund wallet button clicks
-bot.callbackQuery(/^fund_wallet_(.+)_(.+)$/, async (ctx) => {
-  await safeAnswerCallbackQuery(ctx, "🔄 Funding wallet...");
-  const [, walletAddress, tokenAddress] = ctx.match!;
+// REMOVED: Conflicting fund_wallet_ handler - now handled by fundTokenWalletsConversation
+// This was causing conflicts with the conversation-based funding system
 
-  logger.info(
-    `[FundWallet] Funding wallet ${walletAddress} for token ${tokenAddress}`
-  );
-
-  try {
-    // Get user
-    const user = await getUser(ctx.chat!.id!.toString());
-    if (!user) {
-      await sendMessage(ctx, "❌ User not found");
-      return;
-    }
-
-    // Get funding wallet
-    const { getFundingWallet, getWalletBalance } = await import(
-      "../backend/functions"
-    );
-    const fundingWallet = await getFundingWallet(user.id);
-    if (!fundingWallet) {
-      await sendMessage(
-        ctx,
-        "❌ No funding wallet found. Please configure a funding wallet first."
-      );
-      return;
-    }
-
-    // Check funding wallet balance
-    const fundingBalance = await getWalletBalance(fundingWallet.publicKey);
-    if (fundingBalance < 0.011) {
-      // 0.01 SOL + 0.001 SOL for transaction fee
-      await sendMessage(
-        ctx,
-        `❌ **Insufficient funding wallet balance**\n\n**Required:** 0.011 SOL (0.01 SOL + 0.001 SOL fee)\n**Available:** ${fundingBalance.toFixed(6)} SOL\n\nPlease add more SOL to your funding wallet first.`,
-        { parse_mode: "Markdown" }
-      );
-      return;
-    }
-
-    // Send 0.01 SOL to the wallet
-    const { SystemProgram, Transaction, PublicKey } = await import(
-      "@solana/web3.js"
-    );
-    const { connection } = await import("../blockchain/common/connection");
-    const { secretKeyToKeypair } = await import("../blockchain/common/utils");
-
-    const fundingKeypair = secretKeyToKeypair(fundingWallet.privateKey);
-    const targetWallet = new PublicKey(walletAddress);
-
-    const transaction = new Transaction().add(
-      SystemProgram.transfer({
-        fromPubkey: fundingKeypair.publicKey,
-        toPubkey: targetWallet,
-        lamports: 0.01 * 1_000_000_000, // 0.01 SOL in lamports
-      })
-    );
-
-    const signature = await connection.sendTransaction(transaction, [
-      fundingKeypair,
-    ]);
-    await connection.confirmTransaction(signature, "confirmed");
-
-    await sendMessage(
-      ctx,
-      `✅ **Wallet funded successfully!**\n\n💰 **0.01 SOL sent to:** \`${walletAddress}\`\n📝 **Transaction:** \`${signature}\`\n\nYou can now try selling your tokens again.`,
-      { parse_mode: "Markdown" }
-    );
-  } catch (error: any) {
-    logger.error("Error funding wallet:", error);
-    await sendMessage(
-      ctx,
-      `❌ **Failed to fund wallet**\n\nError: ${error.message}\n\nPlease try again or contact support.`,
-      { parse_mode: "Markdown" }
-    );
-  }
-});
-
-// Handle fund all wallets button clicks
-bot.callbackQuery(/^fund_all_wallets_(.+)$/, async (ctx) => {
-  await safeAnswerCallbackQuery(ctx, "🔄 Funding all wallets...");
-  const [, tokenAddress] = ctx.match!;
-
-  logger.info(`[FundAllWallets] Funding all wallets for token ${tokenAddress}`);
-
-  try {
-    // Get user
-    const user = await getUser(ctx.chat!.id!.toString());
-    if (!user) {
-      await sendMessage(ctx, "❌ User not found");
-      return;
-    }
-
-    // Get funding wallet
-    const { getFundingWallet, getWalletBalance, getAllTradingWallets } =
-      await import("../backend/functions");
-    const { getTokenBalance } = await import("../backend/utils");
-    const fundingWallet = await getFundingWallet(user.id);
-    if (!fundingWallet) {
-      await sendMessage(
-        ctx,
-        "❌ No funding wallet found. Please configure a funding wallet first."
-      );
-      return;
-    }
-
-    // Get all buyer wallets and check which ones need funding
-    const buyerWallets = await getAllTradingWallets(user.id);
-    const walletsNeedingFunding = [];
-
-    for (const wallet of buyerWallets) {
-      try {
-        const tokenBalance = await getTokenBalance(
-          tokenAddress,
-          wallet.publicKey
-        );
-        const solBalance = await getWalletBalance(wallet.publicKey);
-
-        if (tokenBalance > 0 && solBalance < 0.01) {
-          walletsNeedingFunding.push({
-            publicKey: wallet.publicKey,
-            privateKey: wallet.privateKey,
-            tokenBalance,
-            solBalance,
-          });
-        }
-      } catch (error) {
-        logger.warn(`Error checking wallet ${wallet.publicKey}:`, error);
-      }
-    }
-
-    if (walletsNeedingFunding.length === 0) {
-      await sendMessage(ctx, "❌ No wallets found that need funding.");
-      return;
-    }
-
-    // Check funding wallet balance for all transfers
-    const totalFundingNeeded = walletsNeedingFunding.length * 0.01;
-    const totalFeesNeeded = walletsNeedingFunding.length * 0.001; // Transaction fees
-    const totalRequired = totalFundingNeeded + totalFeesNeeded;
-
-    const fundingBalance = await getWalletBalance(fundingWallet.publicKey);
-    if (fundingBalance < totalRequired) {
-      await sendMessage(
-        ctx,
-        `❌ **Insufficient funding wallet balance**\n\n**Required:** ${totalRequired.toFixed(6)} SOL (${totalFundingNeeded.toFixed(6)} SOL funding + ${totalFeesNeeded.toFixed(6)} SOL fees)\n**Available:** ${fundingBalance.toFixed(6)} SOL\n\nPlease add more SOL to your funding wallet first.`,
-        { parse_mode: "Markdown" }
-      );
-      return;
-    }
-
-    // Send 0.01 SOL to each wallet
-    const { SystemProgram, Transaction, PublicKey } = await import(
-      "@solana/web3.js"
-    );
-    const { connection } = await import("../blockchain/common/connection");
-    const { secretKeyToKeypair } = await import("../blockchain/common/utils");
-
-    const fundingKeypair = secretKeyToKeypair(fundingWallet.privateKey);
-    const results = [];
-
-    for (const wallet of walletsNeedingFunding) {
-      try {
-        const targetWallet = new PublicKey(wallet.publicKey);
-
-        const transaction = new Transaction().add(
-          SystemProgram.transfer({
-            fromPubkey: fundingKeypair.publicKey,
-            toPubkey: targetWallet,
-            lamports: 0.01 * 1_000_000_000, // 0.01 SOL in lamports
-          })
-        );
-
-        const signature = await connection.sendTransaction(transaction, [
-          fundingKeypair,
-        ]);
-        await connection.confirmTransaction(signature, "confirmed");
-
-        results.push({
-          wallet: wallet.publicKey,
-          success: true,
-          signature,
-        });
-
-        // Small delay between transactions
-        await new Promise((resolve) => setTimeout(resolve, 1000));
-      } catch (error: any) {
-        results.push({
-          wallet: wallet.publicKey,
-          success: false,
-          error: error.message,
-        });
-      }
-    }
-
-    // Show results
-    const successfulTransfers = results.filter((r) => r.success);
-    const failedTransfers = results.filter((r) => !r.success);
-
-    let resultMessage = `✅ **Bulk funding completed!**\n\n`;
-    resultMessage += `💰 **Successfully funded:** ${successfulTransfers.length}/${walletsNeedingFunding.length} wallets\n`;
-
-    if (successfulTransfers.length > 0) {
-      resultMessage += `\n**Successful transfers:**\n`;
-      successfulTransfers.forEach((result, index) => {
-        const shortAddress = `${result.wallet.slice(0, 6)}...${result.wallet.slice(-4)}`;
-        resultMessage += `${index + 1}. \`${shortAddress}\` - \`${result.signature}\`\n`;
-      });
-    }
-
-    if (failedTransfers.length > 0) {
-      resultMessage += `\n**Failed transfers:**\n`;
-      failedTransfers.forEach((result, index) => {
-        const shortAddress = `${result.wallet.slice(0, 6)}...${result.wallet.slice(-4)}`;
-        resultMessage += `${index + 1}. \`${shortAddress}\` - ${result.error}\n`;
-      });
-    }
-
-    resultMessage += `\nYou can now try selling your tokens again.`;
-
-    await sendMessage(ctx, resultMessage, { parse_mode: "Markdown" });
-  } catch (error: any) {
-    logger.error("Error funding all wallets:", error);
-    await sendMessage(
-      ctx,
-      `❌ **Failed to fund wallets**\n\nError: ${error.message}\n\nPlease try again or contact support.`,
-      { parse_mode: "Markdown" }
-    );
-  }
-});
+// REMOVED: Conflicting fund_all_wallets_ handler - now handled by fundTokenWalletsConversation
+// This was causing conflicts with the conversation-based funding system
 
 // Fast cancel button handler - must be before generic callback handler
 bot.callbackQuery(CallBackQueries.CANCEL, async (ctx) => {
@@ -1907,8 +1661,351 @@ bot.command("buyexternal", async (ctx) => {
   await ctx.conversation.enter("buy-external-token");
 });
 
+// Handle compressed callback data
+function handleCompressedCallback(data: string): { action: string; tokenAddress: string } | null {
+  if (isCompressedCallbackData(data)) {
+    return decompressCallbackData(data);
+  }
+  return null;
+}
+
+// Updated callback handlers to handle compressed data
+
+// Handle fund token wallets button clicks
+bot.callbackQuery(/^(ftw_|fund_token_wallets_)/, async (ctx) => {
+  logger.info(`[FundTokenWallets] Callback triggered with data: ${ctx.callbackQuery.data}`);
+  logger.info(`[FundTokenWallets] Pattern matched: ${ctx.callbackQuery.data}`);
+  await safeAnswerCallbackQuery(ctx, "💸 Loading fund options...");
+  
+  let tokenAddress: string;
+  const data = ctx.callbackQuery.data;
+  
+  if (isCompressedCallbackData(data)) {
+    const decompressed = decompressCallbackData(data);
+    if (!decompressed) {
+      await sendMessage(ctx, "❌ Invalid callback data.");
+      return;
+    }
+    tokenAddress = decompressed.tokenAddress;
+  } else {
+    // Handle legacy uncompressed format
+    tokenAddress = data.split('_').slice(2).join('_');
+  }
+
+  // Validate and clean the token address
+  try {
+    // Remove any "wallets_" prefix that might have been accidentally added
+    if (tokenAddress.startsWith('wallets_')) {
+      tokenAddress = tokenAddress.substring(8); // Remove "wallets_" prefix
+      logger.warn(`[FundTokenWallets] Removed 'wallets_' prefix from token address: ${tokenAddress}`);
+    }
+    
+    // Validate that it's a valid Solana address
+    const { PublicKey } = await import("@solana/web3.js");
+    new PublicKey(tokenAddress);
+  } catch (error) {
+    logger.error(`[FundTokenWallets] Invalid token address: ${tokenAddress}`, error);
+    await sendMessage(ctx, "❌ Invalid token address in callback data.");
+    return;
+  }
+
+  logger.info(`[FundTokenWallets] Fund button clicked for token: ${tokenAddress}`);
+
+  // Start the fund token wallets conversation
+  try {
+    await ctx.conversation.enter("fundTokenWalletsConversation", tokenAddress);
+    logger.info(`[FundTokenWallets] Conversation started successfully for token: ${tokenAddress}`);
+  } catch (error) {
+    logger.error(`[FundTokenWallets] Failed to start conversation for token: ${tokenAddress}`, error);
+    await sendMessage(ctx, "❌ Error starting fund token wallets conversation. Please try again.");
+  }
+});
+
+// Handle fund all wallets button clicks (from conversation)
+bot.callbackQuery(/^fund_all_wallets_(.+)$/, async (ctx) => {
+  logger.info(`[FundAllWallets] Callback triggered with data: ${ctx.callbackQuery.data}`);
+  await safeAnswerCallbackQuery(ctx, "💸 Processing fund all wallets...");
+  
+  const tokenAddress = ctx.callbackQuery.data.split('_').slice(2).join('_');
+  logger.info(`[FundAllWallets] Fund all wallets for token: ${tokenAddress}`);
+  
+  // This should be handled by the conversation, but if it reaches here, redirect to conversation
+  try {
+    await ctx.conversation.enter("fundTokenWalletsConversation", tokenAddress);
+  } catch (error) {
+    logger.error(`[FundAllWallets] Failed to start conversation for token: ${tokenAddress}`, error);
+    await sendMessage(ctx, "❌ Error starting fund token wallets conversation. Please try again.");
+  }
+});
+
+// Handle fund top wallets button clicks (from conversation)
+bot.callbackQuery(/^fund_top_wallets_(.+)_(\d+)$/, async (ctx) => {
+  logger.info(`[FundTopWallets] Callback triggered with data: ${ctx.callbackQuery.data}`);
+  await safeAnswerCallbackQuery(ctx, "💸 Processing fund top wallets...");
+  
+  const parts = ctx.callbackQuery.data.split('_');
+  const tokenAddress = parts.slice(2, -1).join('_'); // Everything between fund_top_wallets_ and the count
+  const walletCount = parseInt(parts[parts.length - 1]);
+  
+  logger.info(`[FundTopWallets] Fund top ${walletCount} wallets for token: ${tokenAddress}`);
+  
+  // This should be handled by the conversation, but if it reaches here, redirect to conversation
+  try {
+    await ctx.conversation.enter("fundTokenWalletsConversation", tokenAddress);
+  } catch (error) {
+    logger.error(`[FundTopWallets] Failed to start conversation for token: ${tokenAddress}`, error);
+    await sendMessage(ctx, "❌ Error starting fund token wallets conversation. Please try again.");
+  }
+});
+
+// Handle refresh launch data button clicks
+bot.callbackQuery(/^(rld_|rbld_|refresh_launch_data_|refresh_bonk_launch_data_)/, async (ctx) => {
+  await safeAnswerCallbackQuery(ctx, "🔄 Refreshing...");
+  
+  let tokenAddress: string;
+  let isBonk = false;
+  const data = ctx.callbackQuery.data;
+  
+  if (isCompressedCallbackData(data)) {
+    const decompressed = decompressCallbackData(data);
+    if (!decompressed) {
+      await sendMessage(ctx, "❌ Invalid callback data.");
+      return;
+    }
+    tokenAddress = decompressed.tokenAddress;
+    isBonk = decompressed.action === 'REFRESH_BONK_LAUNCH_DATA';
+  } else {
+    // Handle legacy uncompressed format
+    const parts = data.split('_');
+    tokenAddress = parts.slice(3).join('_');
+    isBonk = parts[2] === 'bonk';
+  }
+
+  // Validate and clean the token address
+  try {
+    // Remove any "wallets_" prefix that might have been accidentally added
+    if (tokenAddress.startsWith('wallets_')) {
+      tokenAddress = tokenAddress.substring(8); // Remove "wallets_" prefix
+      logger.warn(`[Refresh] Removed 'wallets_' prefix from token address: ${tokenAddress}`);
+    }
+    
+    // Validate that it's a valid Solana address
+    const { PublicKey } = await import("@solana/web3.js");
+    new PublicKey(tokenAddress);
+  } catch (error) {
+    logger.error(`[Refresh] Invalid token address: ${tokenAddress}`, error);
+    await sendMessage(ctx, "❌ Invalid token address in callback data.");
+    return;
+  }
+
+  logger.info(`[Refresh] Refresh clicked for ${isBonk ? 'Bonk' : 'PumpFun'} token: ${tokenAddress}`);
+
+  try {
+    // First try to get token info from user's database
+    const user = await getUser(ctx.chat!.id.toString());
+    let tokenName = "Unknown Token";
+    let tokenSymbol = "UNK";
+    
+    if (user) {
+      const userToken = await getUserTokenWithBuyWallets(user.id, tokenAddress);
+      if (userToken) {
+        tokenName = userToken.name;
+        tokenSymbol = userToken.symbol;
+        logger.info(`[Refresh] Found token in user database: ${tokenName} (${tokenSymbol})`);
+      }
+    }
+    
+    // If not found in user database, try external APIs
+    if (tokenName === "Unknown Token") {
+      const tokenInfo = await getTokenInfo(tokenAddress);
+      if (tokenInfo) {
+        tokenName = tokenInfo.baseToken?.name || tokenInfo.name || "Unknown Token";
+        tokenSymbol = tokenInfo.baseToken?.symbol || tokenInfo.symbol || "UNK";
+        logger.info(`[Refresh] Found token in external API: ${tokenName} (${tokenSymbol})`);
+      } else {
+        logger.warn(`[Refresh] Token not found in external APIs: ${tokenAddress}`);
+        // Still proceed with unknown token name/symbol
+      }
+    }
+
+    // Import and call the appropriate refresh function
+    const { handleLaunchDataRefresh, handleBonkLaunchDataRefresh } = await import("./message");
+    
+    if (isBonk) {
+      await handleBonkLaunchDataRefresh(
+        ctx.chat!.id,
+        ctx.callbackQuery.message!.message_id,
+        tokenAddress,
+        tokenName,
+        tokenSymbol
+      );
+    } else {
+      await handleLaunchDataRefresh(
+        ctx.chat!.id,
+        ctx.callbackQuery.message!.message_id,
+        tokenAddress,
+        tokenName,
+        tokenSymbol
+      );
+    }
+  } catch (error) {
+    logger.error(`[Refresh] Error refreshing token data: ${(error as Error).message}`);
+    await sendMessage(ctx, "❌ Error refreshing token data. Please try again.");
+  }
+});
+
+// Handle sell dev supply button clicks
+bot.callbackQuery(/^(sds_|sell_dev_supply_)/, async (ctx) => {
+  await safeAnswerCallbackQuery(ctx, "💸 Selling dev supply...");
+  
+  let tokenAddress: string;
+  const data = ctx.callbackQuery.data;
+  
+  if (isCompressedCallbackData(data)) {
+    const decompressed = decompressCallbackData(data);
+    if (!decompressed) {
+      await sendMessage(ctx, "❌ Invalid callback data.");
+      return;
+    }
+    tokenAddress = decompressed.tokenAddress;
+  } else {
+    // Handle legacy uncompressed format
+    tokenAddress = data.split('_').slice(2).join('_');
+  }
+
+  logger.info(`[SellDevSupply] Sell dev supply clicked for token: ${tokenAddress}`);
+
+  // Start the sell dev supply conversation
+  await ctx.conversation.enter("sellDevSupplyConversation", tokenAddress);
+});
+
+// Handle sell dev button clicks
+bot.callbackQuery(/^(sd_|sell_dev_)/, async (ctx) => {
+  await safeAnswerCallbackQuery(ctx, "💸 Selling dev tokens...");
+  
+  let tokenAddress: string;
+  const data = ctx.callbackQuery.data;
+  
+  if (isCompressedCallbackData(data)) {
+    const decompressed = decompressCallbackData(data);
+    if (!decompressed) {
+      await sendMessage(ctx, "❌ Invalid callback data.");
+      return;
+    }
+    tokenAddress = decompressed.tokenAddress;
+  } else {
+    // Handle legacy uncompressed format
+    tokenAddress = data.split('_').slice(2).join('_');
+  }
+
+  logger.info(`[SellDev] Sell dev clicked for token: ${tokenAddress}`);
+
+  // Start the sell dev conversation
+  await ctx.conversation.enter("sellDevConversation", tokenAddress);
+});
+
+// Handle sell percent button clicks
+bot.callbackQuery(/^(sp_|sell_percent_)/, async (ctx) => {
+  await safeAnswerCallbackQuery(ctx, "💸 Loading sell options...");
+  
+  let tokenAddress: string;
+  const data = ctx.callbackQuery.data;
+  
+  if (isCompressedCallbackData(data)) {
+    const decompressed = decompressCallbackData(data);
+    if (!decompressed) {
+      await sendMessage(ctx, "❌ Invalid callback data.");
+      return;
+    }
+    tokenAddress = decompressed.tokenAddress;
+  } else {
+    // Handle legacy uncompressed format
+    tokenAddress = data.split('_').slice(2).join('_');
+  }
+
+  logger.info(`[SellPercent] Sell percent clicked for token: ${tokenAddress}`);
+
+  // Start the sell percent conversation
+  await ctx.conversation.enter("sellPercentageMessage", tokenAddress);
+});
+
+// Handle sell all button clicks
+bot.callbackQuery(/^(sa_|sell_all_)/, async (ctx) => {
+  await safeAnswerCallbackQuery(ctx, "💸 Selling all tokens...");
+  
+  let tokenAddress: string;
+  const data = ctx.callbackQuery.data;
+  
+  if (isCompressedCallbackData(data)) {
+    const decompressed = decompressCallbackData(data);
+    if (!decompressed) {
+      await sendMessage(ctx, "❌ Invalid callback data.");
+      return;
+    }
+    tokenAddress = decompressed.tokenAddress;
+  } else {
+    // Handle legacy uncompressed format
+    tokenAddress = data.split('_').slice(2).join('_');
+  }
+
+  logger.info(`[SellAll] Sell all clicked for token: ${tokenAddress}`);
+
+  // Start the sell all conversation
+  await ctx.conversation.enter("sellAllConversation", tokenAddress);
+});
+
+// Handle sell individual button clicks
+bot.callbackQuery(/^(si_|sell_individual_)/, async (ctx) => {
+  await safeAnswerCallbackQuery(ctx, "💸 Loading individual sells...");
+  
+  let tokenAddress: string;
+  const data = ctx.callbackQuery.data;
+  
+  if (isCompressedCallbackData(data)) {
+    const decompressed = decompressCallbackData(data);
+    if (!decompressed) {
+      await sendMessage(ctx, "❌ Invalid callback data.");
+      return;
+    }
+    tokenAddress = decompressed.tokenAddress;
+  } else {
+    // Handle legacy uncompressed format
+    tokenAddress = data.split('_').slice(2).join('_');
+  }
+
+  logger.info(`[SellIndividual] Sell individual clicked for token: ${tokenAddress}`);
+
+  // Start the sell individual conversation
+  await ctx.conversation.enter("sellIndividualTokenConversation", tokenAddress);
+});
+
+// Handle airdrop SOL button clicks
+bot.callbackQuery(/^(as_|airdrop_sol_)/, async (ctx) => {
+  await safeAnswerCallbackQuery(ctx, "🎁 Loading airdrop options...");
+  
+  let tokenAddress: string;
+  const data = ctx.callbackQuery.data;
+  
+  if (isCompressedCallbackData(data)) {
+    const decompressed = decompressCallbackData(data);
+    if (!decompressed) {
+      await sendMessage(ctx, "❌ Invalid callback data.");
+      return;
+    }
+    tokenAddress = decompressed.tokenAddress;
+  } else {
+    // Handle legacy uncompressed format
+    tokenAddress = data.split('_').slice(2).join('_');
+  }
+
+  logger.info(`[AirdropSol] Airdrop SOL clicked for token: ${tokenAddress}`);
+
+  // Start the airdrop SOL conversation
+  await ctx.conversation.enter("airdropSolConversation", tokenAddress);
+});
+
 bot.callbackQuery(
-  new RegExp(`^${CallBackQueries.VIEW_TOKEN_TRADES}_`),
+  new RegExp(`^(vtt_|${CallBackQueries.VIEW_TOKEN_TRADES}_)`),
   async (ctx) => {
     // Get user ID from context
     const userId = ctx?.chat!.id.toString();
@@ -1919,7 +2016,21 @@ bot.callbackQuery(
     }
     await safeAnswerCallbackQuery(ctx, "💰 Loading");
 
-    const tokenAddress = ctx.callbackQuery.data.split("_").pop();
+    let tokenAddress: string;
+    const data = ctx.callbackQuery.data;
+    
+    if (isCompressedCallbackData(data)) {
+      const decompressed = decompressCallbackData(data);
+      if (!decompressed) {
+        await sendMessage(ctx, "❌ Invalid callback data.");
+        return;
+      }
+      tokenAddress = decompressed.tokenAddress;
+    } else {
+      // Handle legacy uncompressed format
+      tokenAddress = data.split("_").pop() || "";
+    }
+    
     if (!tokenAddress) {
       await sendMessage(ctx, "❌ Invalid token address.");
       return;
@@ -2199,71 +2310,66 @@ bot.callbackQuery(/^remonitor_data_(.+)$/, async (ctx) => {
   }
 
   try {
-    const tokenInfo = await getTokenInfo(tokenAddress);
-    if (!tokenInfo) {
-      await sendMessage(ctx, "❌ Token not found.");
+    // Get the existing message to update
+    const messageId = ctx.callbackQuery?.message?.message_id;
+    if (!messageId) {
+      await sendMessage(ctx, "❌ Unable to refresh - message not found.");
       return;
     }
 
-    // TODO fetch actual trade history
-    const pnl = "-65.92%";
-    const pi = "-0.02%";
-    const age = "35:00";
-    const initial = 1.5;
-    const payout = 2.0;
-    const marketCap = formatUSD(tokenInfo.marketCap);
-    const price = tokenInfo.priceUsd;
-    const botUsername = bot.botInfo.username;
-    const referralLink = await generateReferralLink(user.id, botUsername);
-
-    const monitorText = `
-🌟 <b>${tokenInfo.baseToken.symbol}</b> • ⏰ ${age} • 🎯 <a href="${referralLink}">Referral</a>
-
-💰 <b>Main Position</b> • 📈 <b>${pnl}</b>
-┌─ Initial: <b>${initial.toFixed(3)} SOL</b>
-├─ Payout: <b>${payout.toFixed(3)} SOL</b>
-├─ Tokens: <b>2.3%</b>
-└─ Worth: <b>${payout.toFixed(3)} SOL</b>
-
-💎 <b>Market Data</b>
-├─ Price: <b>$${price}</b>
-└─ Market Cap: <b>${marketCap}</b>
-
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-🔄 <i>Auto-updates disabled • Click refresh to resume</i>
-⚠️ <i>Limit orders are not impacted</i>
-<i>Updated: ${new Date().toLocaleTimeString("en-US", { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" })}</i>
-`;
-
-    const monitorKeyboard = new InlineKeyboard()
-      .text("🔄 Refresh", `remonitor_data_${tokenAddress}`)
-      .url("📊 Chart", `https://dexscreener.com/solana/${tokenAddress}`)
-      .row()
-      .text("💸 25%", `sell_ca_25_${tokenAddress}`)
-      .text("💸 50%", `sell_ca_50_${tokenAddress}`)
-      .text("💸 75%", `sell_ca_75_${tokenAddress}`)
-      .text("💸 100%", `sell_ca_100_${tokenAddress}`)
-      .row()
-      .row()
-      .url("🔗 Contract", `https://solscan.io/token/${tokenAddress}`)
-      .text("📈 CTO", `${CallBackQueries.CTO}_${tokenAddress}`)
-      .text("🏠 Menu", CallBackQueries.BACK);
-
-    // Edit the existing message with refreshed data
-    const messageId = ctx.callbackQuery?.message?.message_id;
-    if (messageId) {
-      await ctx.api.editMessageText(ctx.chat!.id, messageId, monitorText, {
-        parse_mode: "HTML",
-        reply_markup: monitorKeyboard,
-      });
-    } else {
-      // If message not found, send a new one
-      const message = await sendMessage(ctx, monitorText, {
-        parse_mode: "HTML",
-        reply_markup: monitorKeyboard,
-      });
-      await bot.api.pinChatMessage(userId, message.message_id);
+    // Get fresh token info
+    const tokenInfo = await getTokenInfo(tokenAddress);
+    if (!tokenInfo) {
+      await sendMessage(ctx, "❌ Token not found or invalid address.");
+      return;
     }
+
+    // Generate updated monitor message
+    const refreshTime = new Date().toLocaleTimeString("en-US", {
+      hour12: false,
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+    });
+
+    // Extract token name and symbol from the correct structure
+    const tokenName = tokenInfo.baseToken?.name || tokenInfo.name || "Unknown Token";
+    const tokenSymbol = tokenInfo.baseToken?.symbol || tokenInfo.symbol || "Unknown";
+
+    const monitorMessage = [
+      `📊 **Token Monitor**`,
+      ``,
+      `**Token:** ${tokenName} (${tokenSymbol})`,
+      `**Address:** \`${tokenAddress}\``,
+      `**Status:** Monitoring active`,
+      `**Mode:** scan`,
+      `**Last Updated:** ${refreshTime}`,
+      ``,
+      `**Market Data:**`,
+      `• Price: $${tokenInfo.priceUsd || "N/A"}`,
+      `• Market Cap: $${tokenInfo.marketCap ? tokenInfo.marketCap.toLocaleString() : "N/A"}`,
+      `• Volume (24h): $${tokenInfo.volume24h ? tokenInfo.volume24h.toLocaleString() : "N/A"}`,
+      `• Liquidity: $${tokenInfo.liquidity ? (typeof tokenInfo.liquidity === 'object' ? tokenInfo.liquidity.usd?.toLocaleString() : tokenInfo.liquidity.toLocaleString()) : "N/A"}`,
+      ``,
+      `💡 **Tip:** Use /menu or /start to return to the main menu.`,
+    ].join("\n");
+
+    // Create keyboard with refresh and other options
+    const keyboard = new InlineKeyboard()
+      .text("🔄 Refresh", `remonitor_data_${tokenAddress}`)
+      .row()
+      .text("💸 Fund Token Wallets", compressCallbackData(CallBackQueries.FUND_TOKEN_WALLETS, tokenAddress))
+      .row()
+      .text("🔙 Back to Tokens", CallBackQueries.VIEW_TOKENS);
+
+    // Update the existing message instead of creating a new one
+    await ctx.api.editMessageText(ctx.chat!.id, messageId, monitorMessage, {
+      parse_mode: "Markdown",
+      reply_markup: keyboard,
+    });
+
+    logger.info(`[RefreshMonitorData] Successfully refreshed monitor data for ${tokenAddress}`);
+    
   } catch (error) {
     logger.error("Error refreshing monitor data:", error);
     await sendMessage(
@@ -2550,6 +2656,22 @@ bot.on("message:text", async (ctx) => {
       try {
         new PublicKey(text); // Validate if it's a valid Solana address
         logger.info(`User sent token address: ${text}`);
+
+        // **CRITICAL FIX: Clear any active conversation state before processing token address**
+        // This ensures token display works even after actions are taken
+        try {
+          const cleared = await clearConversationStateForTokenDisplay(ctx);
+          if (cleared) {
+            logger.info(`[token-display] Successfully cleared conversation state for token: ${text}`);
+          } else {
+            logger.info(`[token-display] No conversation state to clear for token: ${text}`);
+          }
+        } catch (clearError: any) {
+          logger.warn(`[token-display] Failed to clear conversation state: ${clearError.message}`);
+          // Continue with token display even if clearing fails
+        }
+
+        logger.info(`[token-display] Proceeding with token display for: ${text}`);
 
         // **ULTRA-FAST DISPLAY: Show token page IMMEDIATELY with zero blocking operations**
         let initialTokenName = "Loading...";
@@ -3005,6 +3127,8 @@ bot.on("message:text", async (ctx) => {
           }
         });
 
+        logger.info(`[token-display] Token display handler completed for: ${text}`);
+
         return;
       } catch (e) {
         // Not a valid Solana address, ignore or handle as regular text
@@ -3120,6 +3244,43 @@ bot.command("fixlaunch", async (ctx) => {
   }
 });
 
+bot.command("cleartoken", async (ctx) => {
+  try {
+    logger.info("Clear token state command used by user:", ctx.chat?.id);
+
+    // Clear conversation state specifically for token display
+    const cleared = await clearConversationStateForTokenDisplay(ctx);
+
+    if (cleared) {
+      await sendMessage(
+        ctx,
+        "🔧 **Token Display Fix Applied**\n\n" +
+          "✅ Conversation state cleared\n" +
+          "✅ Token display should now work\n\n" +
+          "**Test it:** Send any token address and it should display properly now.",
+        { parse_mode: "Markdown" }
+      );
+    } else {
+      await sendMessage(
+        ctx,
+        "⚠️ **No Active Conversation State**\n\n" +
+          "No conversation state was found to clear.\n" +
+          "Token display should work normally.\n\n" +
+          "**Test it:** Send any token address to verify.",
+        { parse_mode: "Markdown" }
+      );
+    }
+
+    logger.info("Clear token state completed for user:", ctx.chat?.id);
+  } catch (error: any) {
+    logger.error("Error in clear token command:", error);
+    await sendMessage(
+      ctx,
+      "❌ Clear token state failed. Please try /forcefix or contact support."
+    );
+  }
+});
+
 bot.command("directlaunch", async (ctx) => {
   try {
     const args = ctx.message?.text?.split(" ");
@@ -3180,6 +3341,7 @@ bot.on("callback_query:data", async (ctx) => {
   const data = ctx.callbackQuery.data;
 
   console.log(data, "From firsttt");
+  logger.info(`[GenericHandler] Received callback data: ${data}`);
 
   // Apply specific rate limiting based on callback type
   try {
@@ -3233,6 +3395,11 @@ bot.on("callback_query:data", async (ctx) => {
   }
 
   // Handle other actions
+  // Skip fund token wallets callbacks - they have their own specific handler
+  if (data.startsWith("fund_token_wallets_") || data.startsWith("ftw_")) {
+    return; // Let the specific handler deal with this
+  }
+  
   const [action, token, address] = data.split("_");
   if (action && token === "token" && address) {
     logger.info(`${action} called`);

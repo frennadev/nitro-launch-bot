@@ -1,8 +1,9 @@
 import { bot } from ".";
 import { CallBackQueries } from "./types";
-import { escape } from "./utils";
-import { calculateTokenHoldingsWorth } from "../backend/utils";
+import { escape, compressCallbackData, createSafeCallbackData } from "./utils";
+import { getTokenInfo, calculateTokenHoldingsWorth } from "../backend/utils";
 import { getAccurateSpendingStats } from "../backend/functions-main";
+import { InlineKeyboard } from "grammy";
 
 // Add a new callback for refresh functionality
 export enum LaunchMessageCallbacks {
@@ -47,27 +48,66 @@ export const sendBonkLaunchSuccessNotification = async (
   tokenName: string,
   symbol: string
 ) => {
-  const messageData = await buildBonkLaunchSuccessMessage(
-    tokenAddress,
-    tokenName,
-    symbol
-  );
-
-  const message = await bot.api.sendMessage(chatId, messageData.text, {
-    parse_mode: "MarkdownV2",
-    reply_markup: messageData.keyboard,
-  });
-
-  // Pin the message
   try {
-    await bot.api.pinChatMessage(chatId, message.message_id, {
-      disable_notification: true, // Don't notify users about the pin
+    const messageData = await buildBonkLaunchSuccessMessage(
+      tokenAddress,
+      tokenName,
+      symbol
+    );
+
+    const message = await bot.api.sendMessage(chatId, messageData.text, {
+      parse_mode: "MarkdownV2",
+      reply_markup: messageData.keyboard,
     });
-  } catch (error) {
-    console.warn(
-      `[sendBonkLaunchSuccessNotification] Could not pin message:`,
+
+    // Pin the message
+    try {
+      await bot.api.pinChatMessage(chatId, message.message_id, {
+        disable_notification: true, // Don't notify users about the pin
+      });
+    } catch (error) {
+      console.warn(
+        `[sendBonkLaunchSuccessNotification] Could not pin message:`,
+        error
+      );
+    }
+  } catch (error: any) {
+    console.error(
+      `[sendBonkLaunchSuccessNotification] Error sending message:`,
       error
     );
+
+    // If there's a button data error, send a simplified message without buttons
+    if (
+      error.description &&
+      error.description.includes("BUTTON_DATA_INVALID")
+    ) {
+      console.warn(
+        `[sendBonkLaunchSuccessNotification] Button data invalid, sending simplified message`
+      );
+
+      const simplifiedMessage = [
+        `🎉 *Bonk Token Launched Successfully\\!*`,
+        `*Name:* ${escape(tokenName)}`,
+        `*Symbol:* \`${escape(symbol)}\``,
+        `*Address:* \`${tokenAddress}\``,
+        ``,
+        `✅ Your token is now live on Raydium Launch Lab\\!`,
+        ``,
+        `Use /view\\_tokens to manage your tokens\\!`,
+      ].join("\n");
+
+      await bot.api.sendMessage(chatId, simplifiedMessage, {
+        parse_mode: "MarkdownV2",
+      });
+    } else {
+      // For other errors, send a basic success message
+      await bot.api.sendMessage(
+        chatId,
+        `🎉 Bonk token launched successfully! Token: ${tokenAddress}`,
+        { parse_mode: "MarkdownV2" }
+      );
+    }
   }
 };
 
@@ -125,48 +165,49 @@ const buildLaunchSuccessMessage = async (
     .filter(Boolean)
     .join("\n");
 
-  const keyboard = {
-    inline_keyboard: [
-      [
-        {
-          text: "🔄 Refresh",
-          callback_data: `${LaunchMessageCallbacks.REFRESH_LAUNCH_DATA}_${tokenAddress}`,
-        },
-      ],
-      [
-        {
-          text: "💯 Sell 100% Dev Supply",
-          callback_data: `${CallBackQueries.SELL_DEV_SUPPLY}_${tokenAddress}`,
-        },
-      ],
-      [
-        {
-          text: "👨‍💻 Sell Dev Supply",
-          callback_data: `${CallBackQueries.SELL_DEV}_${tokenAddress}`,
-        },
-        {
-          text: "📈 Sell % supply",
-          callback_data: `${CallBackQueries.SELL_PERCENT}_${tokenAddress}`,
-        },
-      ],
-      [
-        {
-          text: "🧨 Sell All",
-          callback_data: `${CallBackQueries.SELL_ALL}_${tokenAddress}`,
-        },
-        {
-          text: "👥 Individual Wallet Sells",
-          callback_data: `${CallBackQueries.SELL_INDIVIDUAL}_${tokenAddress}`,
-        },
-      ],
-      [
-        {
-          text: "🎁 Airdrop SOL",
-          callback_data: `${CallBackQueries.AIRDROP_SOL}_${tokenAddress}`,
-        },
-      ],
-    ],
-  };
+  const keyboard = new InlineKeyboard()
+    .text(
+      "💸 Fund Token Wallets",
+      createSafeCallbackData(CallBackQueries.FUND_TOKEN_WALLETS, tokenAddress)
+    )
+    .row()
+    .text(
+      "🔄 Refresh",
+      createSafeCallbackData(
+        LaunchMessageCallbacks.REFRESH_LAUNCH_DATA,
+        tokenAddress
+      )
+    )
+    .row()
+    .text(
+      "💯 Sell 100% Dev Supply",
+      createSafeCallbackData(CallBackQueries.SELL_DEV_SUPPLY, tokenAddress)
+    )
+    .row()
+    .text(
+      "👨‍💻 Sell Dev Supply",
+      createSafeCallbackData(CallBackQueries.SELL_DEV, tokenAddress)
+    )
+    .row()
+    .text(
+      "📈 Sell % supply",
+      createSafeCallbackData(CallBackQueries.SELL_PERCENT, tokenAddress)
+    )
+    .row()
+    .text(
+      "🧨 Sell All",
+      createSafeCallbackData(CallBackQueries.SELL_ALL, tokenAddress)
+    )
+    .row()
+    .text(
+      "👥 Individual Wallet Sells",
+      createSafeCallbackData(CallBackQueries.SELL_INDIVIDUAL, tokenAddress)
+    )
+    .row()
+    .text(
+      "🎁 Airdrop SOL",
+      createSafeCallbackData(CallBackQueries.AIRDROP_SOL, tokenAddress)
+    );
 
   return { text: msg, keyboard };
 };
@@ -217,48 +258,49 @@ const buildBonkLaunchSuccessMessage = async (
     .filter(Boolean)
     .join("\n");
 
-  const keyboard = {
-    inline_keyboard: [
-      [
-        {
-          text: "🔄 Refresh",
-          callback_data: `${LaunchMessageCallbacks.REFRESH_BONK_LAUNCH_DATA}_${tokenAddress}`,
-        },
-      ],
-      [
-        {
-          text: "💯 Sell 100% Dev Supply",
-          callback_data: `${CallBackQueries.SELL_DEV_SUPPLY}_${tokenAddress}`,
-        },
-      ],
-      [
-        {
-          text: "👨‍💻 Sell Dev Supply",
-          callback_data: `${CallBackQueries.SELL_DEV}_${tokenAddress}`,
-        },
-        {
-          text: "📈 Sell % supply",
-          callback_data: `${CallBackQueries.SELL_PERCENT}_${tokenAddress}`,
-        },
-      ],
-      [
-        {
-          text: "🧨 Sell All",
-          callback_data: `${CallBackQueries.SELL_ALL}_${tokenAddress}`,
-        },
-        {
-          text: "👥 Individual Wallet Sells",
-          callback_data: `${CallBackQueries.SELL_INDIVIDUAL}_${tokenAddress}`,
-        },
-      ],
-      [
-        {
-          text: "🎁 Airdrop SOL",
-          callback_data: `${CallBackQueries.AIRDROP_SOL}_${tokenAddress}`,
-        },
-      ],
-    ],
-  };
+  const keyboard = new InlineKeyboard()
+    .text(
+      "💸 Fund Token Wallets",
+      createSafeCallbackData(CallBackQueries.FUND_TOKEN_WALLETS, tokenAddress)
+    )
+    .row()
+    .text(
+      "🔄 Refresh",
+      createSafeCallbackData(
+        LaunchMessageCallbacks.REFRESH_BONK_LAUNCH_DATA,
+        tokenAddress
+      )
+    )
+    .row()
+    .text(
+      "💯 Sell 100% Dev Supply",
+      createSafeCallbackData(CallBackQueries.SELL_DEV_SUPPLY, tokenAddress)
+    )
+    .row()
+    .text(
+      "👨‍💻 Sell Dev Supply",
+      createSafeCallbackData(CallBackQueries.SELL_DEV, tokenAddress)
+    )
+    .row()
+    .text(
+      "📈 Sell % supply",
+      createSafeCallbackData(CallBackQueries.SELL_PERCENT, tokenAddress)
+    )
+    .row()
+    .text(
+      "🧨 Sell All",
+      createSafeCallbackData(CallBackQueries.SELL_ALL, tokenAddress)
+    )
+    .row()
+    .text(
+      "👥 Individual Wallet Sells",
+      createSafeCallbackData(CallBackQueries.SELL_INDIVIDUAL, tokenAddress)
+    )
+    .row()
+    .text(
+      "🎁 Airdrop SOL",
+      createSafeCallbackData(CallBackQueries.AIRDROP_SOL, tokenAddress)
+    );
 
   return { text: msg, keyboard };
 };
@@ -278,7 +320,9 @@ export const handleLaunchDataRefresh = async (
       symbol
     );
 
-    await bot.api.editMessageText(chatId, messageId, messageData.text, {
+    // Send a new message instead of editing the original success message
+    // This way users can always go back to the original success page
+    await bot.api.sendMessage(chatId, messageData.text, {
       parse_mode: "MarkdownV2",
       reply_markup: messageData.keyboard,
     });
@@ -287,11 +331,15 @@ export const handleLaunchDataRefresh = async (
       `[handleLaunchDataRefresh] Error refreshing launch data:`,
       error
     );
-    // If edit fails, try to send a new message
+    // If sending fails, try to send a simple error message
     try {
-      await bot.api.sendMessage(chatId, "🔄 *Refreshing data\\.\\.\\.*", {
-        parse_mode: "MarkdownV2",
-      });
+      await bot.api.sendMessage(
+        chatId,
+        "❌ *Error refreshing data\\. Please try again\\.*",
+        {
+          parse_mode: "MarkdownV2",
+        }
+      );
     } catch (fallbackError) {
       console.error(
         `[handleLaunchDataRefresh] Fallback message also failed:`,
@@ -316,7 +364,9 @@ export const handleBonkLaunchDataRefresh = async (
       symbol
     );
 
-    await bot.api.editMessageText(chatId, messageId, messageData.text, {
+    // Send a new message instead of editing the original success message
+    // This way users can always go back to the original success page
+    await bot.api.sendMessage(chatId, messageData.text, {
       parse_mode: "MarkdownV2",
       reply_markup: messageData.keyboard,
     });
@@ -325,11 +375,15 @@ export const handleBonkLaunchDataRefresh = async (
       `[handleBonkLaunchDataRefresh] Error refreshing launch data:`,
       error
     );
-    // If edit fails, try to send a new message
+    // If sending fails, try to send a simple error message
     try {
-      await bot.api.sendMessage(chatId, "🔄 *Refreshing data\\.\\.\\.*", {
-        parse_mode: "MarkdownV2",
-      });
+      await bot.api.sendMessage(
+        chatId,
+        "❌ *Error refreshing data\\. Please try again\\.*",
+        {
+          parse_mode: "MarkdownV2",
+        }
+      );
     } catch (fallbackError) {
       console.error(
         `[handleBonkLaunchDataRefresh] Fallback message also failed:`,

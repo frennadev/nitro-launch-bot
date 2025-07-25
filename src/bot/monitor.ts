@@ -1,9 +1,12 @@
 import { ConversationFlavor } from "@grammyjs/conversations";
-
 import { Context } from "grammy";
 import { logger } from "../utils/logger";
 import { getUser } from "../backend/functions";
-import bot from ".";
+import { sendMessage } from "../backend/sender";
+import { getTokenInfo } from "../backend/utils";
+import { InlineKeyboard } from "grammy";
+import { CallBackQueries } from "./types";
+import { compressCallbackData } from "./utils";
 
 export const handleViewTokenTrades = async (
   ctx: ConversationFlavor<Context>,
@@ -12,163 +15,68 @@ export const handleViewTokenTrades = async (
   variant: "buy" | "scan" = "scan",
   index?: number
 ) => {
-  logger.info(index);
   try {
     const user = await getUser(userId);
-    if (!user || user === null) {
-      logger.info(
-        `[handleViewTokenTrades] User ${userId} requested trades for token ${tokenAddress} with variant ${variant}`,
-        user,
-        userId
-      );
+    if (!user) {
       return await ctx.reply("❌ User not found. Please try again later.");
     }
 
- 
-
-    try {
-  
-    // 🔥 PERFORMANCE OPTIMIZATION: Parallel bot info and monitor data
-    logger.info(
-      `[handleViewTokenTrades] Fetching bot info and monitor data for token ${tokenAddress} at index ${newIndex}`
-    );
-    const [botInfo, monitorData] = await Promise.all([
-      bot.api.getMe(),
-      getTokenMonitorData(userId, tokenAddress, newIndex, trades),
-    ]);
-
-    if (variant == "scan") {
-      if (!monitorData) {
-        await logger.error("❌ Unable to fetch monitor data.");
-        return;
-      }
-
-      const currentIndex =
-        newIndex !== undefined
-          ? newIndex
-          : await findFirstIndexByToken(trades, tokenAddress);
-
-      // 🔥 PERFORMANCE OPTIMIZATION: Send message first, then setup interval
-      const message = await sendMessage(
+    // Get token info
+    const tokenInfo = await getTokenInfo(tokenAddress);
+    if (!tokenInfo) {
+      await sendMessage(
         ctx,
-        await generateMonitorMessage(
-          monitorData,
-          botInfo.username,
-          currentIndex || 0
-        ),
-        {
-          parse_mode: "HTML",
-          reply_markup: await getTradeKeyboard(
-            currentIndex,
-            trades.length,
-            user.id,
-            tokenAddress,
-            monitorData.currentTrade.id
-          ),
-        }
+        `❌ **Token not found**\n\nCould not fetch information for token: \`${tokenAddress}\``,
+        { parse_mode: "Markdown" }
       );
-
-      // Run non-critical operations in background
-      setImmediate(async () => {
-        try {
-          await bot.api.pinChatMessage(userId, message.message_id);
-          setupMonitorInterval(
-            userId,
-            user.id,
-            tokenAddress,
-            message,
-            trades,
-            index
-          );
-        } catch (error) {
-          logger.warn("Non-critical operations failed:", error);
-        }
-      });
-    } else {
-      logger.info(
-        `[handleViewTokenTrades] Viewing trades for token ${tokenAddress} at index ${
-          index ? index : "latest"
-        }`
-      );
-      const monitorData = await getTokenMonitorData(
-        userId,
-        tokenAddress,
-        index,
-        trades
-      );
-      logger.info(
-        `[handleViewTokenTrades] Monitor data for token ${tokenAddress}:`,
-        monitorData
-      );
-
-      if (!monitorData) {
-        await sendMessage(ctx, "❌ Unable to fetch monitor data.");
-        return;
-      }
-
-      logger.info(
-        `[handleViewTokenTrades] Total trades found for user ${userId}: ${trades.length}`
-      );
-
-      const currentIndex =
-        index !== undefined
-          ? index
-          : await findFirstIndexByToken(trades, tokenAddress);
-      logger.info(
-        `[handleViewTokenTrades] Current index for token ${tokenAddress}: ${currentIndex}`
-      );
-
-      const generated = {
-        message: await generateMonitorMessage(
-          monitorData,
-          botInfo.username,
-          currentIndex
-        ),
-        keyboard: await getTradeKeyboard(
-          currentIndex,
-          trades.length,
-          user.id,
-          tokenAddress,
-          monitorData.currentTrade.id
-        ),
-      };
-
-      const message = await bot.api.sendMessage(userId, generated!.message!, {
-        parse_mode: "HTML",
-        reply_markup: generated?.keyboard,
-      });
-
-      lastMessageMap.set(String(userId), {
-        chatId: userId,
-        messageId: message.message_id,
-        timestamp: Date.now(),
-      });
-
-      await bot.api.pinChatMessage(userId, message.message_id);
-
-      const existingMonitor = activeMonitorIntervals.get(`${userId}`);
-      if (existingMonitor) {
-        clearInterval(existingMonitor.interval);
-      }
-
-      setImmediate(async () => {
-        try {
-          await bot.api.pinChatMessage(userId, message.message_id);
-          setupMonitorInterval(
-            userId,
-            user.id,
-            tokenAddress,
-            message,
-            trades,
-            index
-          );
-        } catch (error) {
-          logger.warn("Non-critical operations failed:", error);
-        }
-      });
+      return;
     }
+
+    // Generate monitor message with current data
+    const refreshTime = new Date().toLocaleTimeString("en-US", {
+      hour12: false,
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+    });
+
+    // Extract token name and symbol from the correct structure
+    const tokenName = tokenInfo.baseToken?.name || tokenInfo.name || "Unknown Token";
+    const tokenSymbol = tokenInfo.baseToken?.symbol || tokenInfo.symbol || "Unknown";
+
+    const monitorMessage = [
+      `📊 **Token Monitor**`,
+      ``,
+      `**Token:** ${tokenName} (${tokenSymbol})`,
+      `**Address:** \`${tokenAddress}\``,
+      `**Status:** Monitoring active`,
+      `**Mode:** ${variant}`,
+      `**Last Updated:** ${refreshTime}`,
+      ``,
+      `**Market Data:**`,
+      `• Price: $${tokenInfo.priceUsd || "N/A"}`,
+      `• Market Cap: $${tokenInfo.marketCap ? tokenInfo.marketCap.toLocaleString() : "N/A"}`,
+      `• Volume (24h): $${tokenInfo.volume24h ? tokenInfo.volume24h.toLocaleString() : "N/A"}`,
+      `• Liquidity: $${tokenInfo.liquidity ? (typeof tokenInfo.liquidity === 'object' ? tokenInfo.liquidity.usd?.toLocaleString() : tokenInfo.liquidity.toLocaleString()) : "N/A"}`,
+      ``,
+      `💡 **Tip:** Use /menu or /start to return to the main menu.`,
+    ].join("\n");
+
+    // Create keyboard with refresh and other options
+    const keyboard = new InlineKeyboard()
+      .text("🔄 Refresh", `remonitor_data_${tokenAddress}`)
+      .row()
+      .text("💸 Fund Token Wallets", compressCallbackData(CallBackQueries.FUND_TOKEN_WALLETS, tokenAddress))
+      .row()
+      .text("🔙 Back to Tokens", CallBackQueries.VIEW_TOKENS);
+
+    await sendMessage(ctx, monitorMessage, {
+      parse_mode: "Markdown",
+      reply_markup: keyboard,
+    });
+
   } catch (error) {
-    logger.error("Error in VIEW_TOKEN_TRADES callback:", error);
+    logger.error("Error in handleViewTokenTrades:", error);
     await sendMessage(
       ctx,
       "❌ Error fetching trade data. Please try again later."
@@ -203,7 +111,7 @@ export const handleViewMonitorPage = async (
   }
 
   try {
-    await handleViewTokenTrades(ctx, userId, tokenAddress, "scan", [], index);
+    await handleViewTokenTrades(ctx, userId, tokenAddress, "scan", index);
   } catch (error) {
     logger.error("Error in VIEW_TOKEN_TRADES callback:", error);
     if (
