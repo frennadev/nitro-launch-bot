@@ -19,7 +19,8 @@ const processingFrames = ["⚡", "✨", "⚡", "✨"];
 // Operation-specific messages
 const operationMessages = {
   token_launch: {
-    initial: "🚀 **Launching your token...**\n\n⏳ Preparing launch sequence...",
+    initial:
+      "🚀 **Launching your token...**\n\n⏳ Preparing launch sequence...",
     phases: [
       "🔍 Validating token parameters...",
       "💰 Checking wallet balances...",
@@ -32,7 +33,8 @@ const operationMessages = {
     error: "❌ **Token launch failed**",
   },
   prepare_launch: {
-    initial: "🛠️ **Preparing token launch...**\n\n⏳ Initializing preparation sequence...",
+    initial:
+      "🛠️ **Preparing token launch...**\n\n⏳ Initializing preparation sequence...",
     phases: [
       "🔍 Validating launch parameters...",
       "💰 Collecting platform fee...",
@@ -46,7 +48,8 @@ const operationMessages = {
     error: "❌ **Preparation failed**",
   },
   mixer_operation: {
-    initial: "🔀 **Mixing funds for privacy...**\n\n⏳ Initializing secure mixing process...",
+    initial:
+      "🔀 **Mixing funds for privacy...**\n\n⏳ Initializing secure mixing process...",
     phases: [
       "🔐 Validating wallet pool...",
       "🏦 Reserving intermediate wallets...",
@@ -74,7 +77,8 @@ const operationMessages = {
     error: "❌ **Dev sell failed**",
   },
   wallet_sell: {
-    initial: "💸 **Processing wallet sells...**\n\n⏳ Preparing transactions...",
+    initial:
+      "💸 **Processing wallet sells...**\n\n⏳ Preparing transactions...",
     phases: [
       "🔍 Validating wallet holdings...",
       "💎 Calculating sell amounts...",
@@ -105,23 +109,25 @@ export async function startLoadingState(
   identifier?: string
 ): Promise<string> {
   const chatId = ctx.chat!.id;
-  const loadingKey = identifier ? `${chatId}-${operation}-${identifier}` : `${chatId}-${operation}`;
-  
+  const loadingKey = identifier
+    ? `${chatId}-${operation}-${identifier}`
+    : `${chatId}-${operation}`;
+
   const config = operationMessages[operation];
   const message = await ctx.reply(config.initial, { parse_mode: "Markdown" });
-  
+
   const loadingState: LoadingState = {
     chatId,
     messageId: message.message_id,
     operation,
     startTime: Date.now(),
   };
-  
+
   activeLoadingStates.set(loadingKey, loadingState);
-  
+
   // Start animation
   startLoadingAnimation(loadingKey);
-  
+
   return loadingKey;
 }
 
@@ -135,16 +141,18 @@ export async function updateLoadingState(
 ): Promise<void> {
   const state = activeLoadingStates.get(loadingKey);
   if (!state) return;
-  
-  const config = operationMessages[state.operation as keyof typeof operationMessages];
+
+  const config =
+    operationMessages[state.operation as keyof typeof operationMessages];
   const phaseMessage = customMessage || config.phases[phase] || "Processing...";
   const elapsed = Math.floor((Date.now() - state.startTime) / 1000);
-  
+
   const progressBar = generateProgressBar(phase, config.phases.length);
-  const frame = processingFrames[Math.floor(Date.now() / 500) % processingFrames.length];
-  
-  const message = `🚀 **${state.operation.replace('_', ' ').toUpperCase()}**\n\n${frame} ${phaseMessage}\n\n${progressBar}\n\n⏱️ Elapsed: ${elapsed}s`;
-  
+  const frame =
+    processingFrames[Math.floor(Date.now() / 500) % processingFrames.length];
+
+  const message = `🚀 **${state.operation.replace("_", " ").toUpperCase()}**\n\n${frame} ${phaseMessage}\n\n${progressBar}\n\n⏱️ Elapsed: ${elapsed}s`;
+
   try {
     await bot.api.editMessageText(state.chatId, state.messageId, message, {
       parse_mode: "Markdown",
@@ -165,25 +173,38 @@ export async function completeLoadingState(
 ): Promise<void> {
   const state = activeLoadingStates.get(loadingKey);
   if (!state) return;
-  
-  const config = operationMessages[state.operation as keyof typeof operationMessages];
+
+  const config =
+    operationMessages[state.operation as keyof typeof operationMessages];
   const elapsed = Math.floor((Date.now() - state.startTime) / 1000);
-  
+
   let message = customSuccessMessage || config.success;
   if (additionalInfo) {
     message += `\n\n${additionalInfo}`;
   }
   message += `\n\n⏱️ Completed in ${elapsed}s`;
-  
+
   try {
+    if (
+      customSuccessMessage?.includes("<") &&
+      customSuccessMessage?.includes(">") &&
+      customSuccessMessage?.includes("/")
+    ) {
+      await bot.api.editMessageText(state.chatId, state.messageId, message, {
+        parse_mode: "HTML",
+      });
+      return;
+    }
     await bot.api.editMessageText(state.chatId, state.messageId, message, {
       parse_mode: "Markdown",
     });
   } catch (error) {
     // If editing fails, send a new message
-    await bot.api.sendMessage(state.chatId, message, { parse_mode: "Markdown" });
+    await bot.api.sendMessage(state.chatId, message, {
+      parse_mode: "Markdown",
+    });
   }
-  
+
   activeLoadingStates.delete(loadingKey);
 }
 
@@ -197,25 +218,28 @@ export async function failLoadingState(
 ): Promise<void> {
   const state = activeLoadingStates.get(loadingKey);
   if (!state) return;
-  
-  const config = operationMessages[state.operation as keyof typeof operationMessages];
+
+  const config =
+    operationMessages[state.operation as keyof typeof operationMessages];
   const elapsed = Math.floor((Date.now() - state.startTime) / 1000);
-  
+
   let message = customFailMessage || config.error;
   if (errorMessage) {
     message += `\n\n📝 **Details:** ${errorMessage}`;
   }
   message += `\n\n⏱️ Failed after ${elapsed}s`;
-  
+
   try {
     await bot.api.editMessageText(state.chatId, state.messageId, message, {
       parse_mode: "Markdown",
     });
   } catch (error) {
     // If editing fails, send a new message
-    await bot.api.sendMessage(state.chatId, message, { parse_mode: "Markdown" });
+    await bot.api.sendMessage(state.chatId, message, {
+      parse_mode: "Markdown",
+    });
   }
-  
+
   activeLoadingStates.delete(loadingKey);
 }
 
@@ -229,18 +253,20 @@ function startLoadingAnimation(loadingKey: string): void {
       clearInterval(animationInterval);
       return;
     }
-    
-    const config = operationMessages[state.operation as keyof typeof operationMessages];
+
+    const config =
+      operationMessages[state.operation as keyof typeof operationMessages];
     const elapsed = Math.floor((Date.now() - state.startTime) / 1000);
-    const frame = loadingFrames[Math.floor(Date.now() / 800) % loadingFrames.length];
-    
+    const frame =
+      loadingFrames[Math.floor(Date.now() / 800) % loadingFrames.length];
+
     // Only show mixing message for token launch operations
-    let message = `🚀 **${state.operation.replace('_', ' ').toUpperCase()}**\n\n${frame} Preparing launch sequence...\n\n⏱️ Elapsed: ${elapsed}s`;
-    
-    if (state.operation === 'token_launch') {
+    let message = `🚀 **${state.operation.replace("_", " ").toUpperCase()}**\n\n${frame} Preparing launch sequence...\n\n⏱️ Elapsed: ${elapsed}s`;
+
+    if (state.operation === "token_launch") {
       message += `\n\n💡 *May take up to a minute dependent on your buy amount, we're trying to mix the funds and ensure it is untraceable*`;
     }
-    
+
     try {
       await bot.api.editMessageText(state.chatId, state.messageId, message, {
         parse_mode: "Markdown",
@@ -250,7 +276,7 @@ function startLoadingAnimation(loadingKey: string): void {
       clearInterval(animationInterval);
     }
   }, 800);
-  
+
   // Stop animation after 30 seconds to prevent infinite loops
   setTimeout(() => {
     clearInterval(animationInterval);
@@ -264,7 +290,7 @@ function generateProgressBar(current: number, total: number): string {
   const percentage = Math.floor((current / total) * 100);
   const filled = Math.floor(percentage / 10);
   const empty = 10 - filled;
-  
+
   const bar = "█".repeat(filled) + "░".repeat(empty);
   return `▓${bar}▓ ${percentage}%`;
 }
@@ -278,7 +304,7 @@ export async function sendLoadingMessage(
   operation: string = "processing"
 ): Promise<{ messageId: number; update: (message: string) => Promise<void> }> {
   const sent = await ctx.reply(initialMessage, { parse_mode: "Markdown" });
-  
+
   const update = async (message: string) => {
     try {
       await bot.api.editMessageText(ctx.chat!.id, sent.message_id, message, {
@@ -288,7 +314,7 @@ export async function sendLoadingMessage(
       console.warn("Failed to update loading message:", error);
     }
   };
-  
+
   return { messageId: sent.message_id, update };
 }
 
@@ -298,7 +324,7 @@ export async function sendLoadingMessage(
 export function cleanupStaleLoadingStates(): void {
   const now = Date.now();
   const staleThreshold = 10 * 60 * 1000; // 10 minutes
-  
+
   for (const [key, state] of activeLoadingStates.entries()) {
     if (now - state.startTime > staleThreshold) {
       activeLoadingStates.delete(key);
@@ -323,13 +349,14 @@ export async function updateMixerProgress(
 ): Promise<void> {
   const state = activeLoadingStates.get(loadingKey);
   if (!state) return;
-  
-  const config = operationMessages[state.operation as keyof typeof operationMessages];
+
+  const config =
+    operationMessages[state.operation as keyof typeof operationMessages];
   let phaseMessage = config.phases[phase] || "Processing...";
   const elapsed = Math.floor((Date.now() - state.startTime) / 1000);
-  
+
   // Enhanced mixer-specific messaging
-  if (state.operation === 'mixer_operation') {
+  if (state.operation === "mixer_operation") {
     if (routeIndex !== undefined && totalRoutes !== undefined) {
       if (hopIndex !== undefined && totalHops !== undefined) {
         phaseMessage = `⚡ Route ${routeIndex + 1}/${totalRoutes} - Hop ${hopIndex + 1}/${totalHops}`;
@@ -338,30 +365,31 @@ export async function updateMixerProgress(
       }
     }
   }
-  
+
   const progressBar = generateProgressBar(phase, config.phases.length);
-  const frame = processingFrames[Math.floor(Date.now() / 500) % processingFrames.length];
-  
+  const frame =
+    processingFrames[Math.floor(Date.now() / 500) % processingFrames.length];
+
   let message = `🔀 **MIXER OPERATION**\n\n${frame} ${phaseMessage}\n\n${progressBar}`;
-  
+
   // Add route progress for mixer operations
   if (routeIndex !== undefined && totalRoutes !== undefined) {
     const routeProgress = generateProgressBar(routeIndex, totalRoutes);
     message += `\n\n📊 **Route Progress:**\n${routeProgress}`;
   }
-  
+
   message += `\n\n⏱️ Elapsed: ${elapsed}s`;
-  
+
   // Add time estimate for large operations
   if (estimatedTimeRemaining && estimatedTimeRemaining > 0) {
     message += ` | ETA: ~${estimatedTimeRemaining}s`;
   }
-  
+
   // Add helpful context for long operations
   if (elapsed > 30) {
     message += `\n\n💡 Large mixing operations ensure maximum privacy through multiple intermediate wallets`;
   }
-  
+
   try {
     await bot.api.editMessageText(state.chatId, state.messageId, message, {
       parse_mode: "Markdown",
@@ -382,25 +410,26 @@ export async function updateMixerStatus(
 ): Promise<void> {
   const state = activeLoadingStates.get(loadingKey);
   if (!state) return;
-  
+
   const elapsed = Math.floor((Date.now() - state.startTime) / 1000);
-  const frame = processingFrames[Math.floor(Date.now() / 500) % processingFrames.length];
-  
+  const frame =
+    processingFrames[Math.floor(Date.now() / 500) % processingFrames.length];
+
   let message = `🔀 **MIXER OPERATION**\n\n${frame} ${statusMessage}`;
-  
+
   if (details) {
     message += `\n\n📋 ${details}`;
   }
-  
+
   if (showElapsed) {
     message += `\n\n⏱️ Elapsed: ${elapsed}s`;
   }
-  
+
   // Add context for operations taking longer than expected
   if (elapsed > 60) {
     message += `\n\n🔐 Complex mixing ensures your transactions are completely untraceable`;
   }
-  
+
   try {
     await bot.api.editMessageText(state.chatId, state.messageId, message, {
       parse_mode: "Markdown",
@@ -413,14 +442,17 @@ export async function updateMixerStatus(
 /**
  * Send periodic heartbeat updates for long-running operations
  */
-export function startMixerHeartbeat(loadingKey: string, intervalSeconds: number = 15): NodeJS.Timeout {
+export function startMixerHeartbeat(
+  loadingKey: string,
+  intervalSeconds: number = 15
+): NodeJS.Timeout {
   return setInterval(async () => {
     try {
       const state = activeLoadingStates.get(loadingKey);
       if (!state) return;
-      
+
       const elapsed = Math.floor((Date.now() - state.startTime) / 1000);
-      
+
       // Send heartbeat every 15 seconds for operations longer than 30 seconds
       if (elapsed > 30) {
         await updateMixerStatus(
@@ -435,4 +467,4 @@ export function startMixerHeartbeat(loadingKey: string, intervalSeconds: number 
       console.warn("Heartbeat update failed:", error);
     }
   }, intervalSeconds * 1000);
-} 
+}
